@@ -2,32 +2,17 @@
 # -*- coding: utf-8 -*-
 
 """
-scan_arborescence.py
-Scan récursif d'un dossier racine, export JSON/Excel/Word.
-
-Usage:
-  python scan_arborescence.py            -> ouvrira une boîte de dialogue pour choisir le dossier
-  python scan_arborescence.py "D:\BU\ProjetX"  -> utilisera ce dossier comme racine
+scan_arborescence_streamlit.py
+Scan récursif d'un dossier depuis Streamlit, export JSON/Excel/Word.
 """
 
 import os
-import sys
 import json
 from datetime import datetime
 from pathlib import Path
-import argparse
-
-try:
-    import pandas as pd
-except ImportError:
-    pd = None
-
-try:
-    from docx import Document
-except ImportError:
-    Document = None
-
-from tqdm import tqdm
+import pandas as pd
+from docx import Document
+import streamlit as st
 
 # ---------------------------
 # Helpers
@@ -53,24 +38,11 @@ def scan_folder(root_path, follow_symlinks=False, show_progress=True):
     root_path = os.path.abspath(root_path)
     results = []
 
-    # Optionnel : compter d'abord le nombre de fichiers pour tqdm
-    total_files = None
-    if show_progress:
-        total = 0
-        for _dirpath, _dirnames, filenames in os.walk(root_path, followlinks=follow_symlinks):
-            total += len(filenames)
-        total_files = total
-
-    walker = os.walk(root_path, followlinks=follow_symlinks)
-    it = walker
-    if show_progress:
-        it = tqdm(walker, total=None, desc="Scanning folders", unit="folder")
-
-    for dirpath, dirnames, filenames in it:
+    for dirpath, dirnames, filenames in os.walk(root_path, followlinks=follow_symlinks):
         for fname in filenames:
             try:
                 fp = os.path.join(dirpath, fname)
-                st = os.stat(fp)
+                st_file = os.stat(fp)
                 file_ext = Path(fname).suffix.lower().lstrip('.')
                 item = {
                     "title": fname,
@@ -78,47 +50,28 @@ def scan_folder(root_path, follow_symlinks=False, show_progress=True):
                     "path": fp,
                     "relative_path": safe_relpath(fp, root_path),
                     "folder": dirpath,
-                    "size_bytes": st.st_size if hasattr(st, "st_size") else None,
-                    "created": format_timestamp(getattr(st, "st_ctime", None)),
-                    "modified": format_timestamp(getattr(st, "st_mtime", None)),
+                    "size_bytes": st_file.st_size if hasattr(st_file, "st_size") else None,
+                    "created": format_timestamp(getattr(st_file, "st_ctime", None)),
+                    "modified": format_timestamp(getattr(st_file, "st_mtime", None)),
                 }
                 results.append(item)
             except Exception as e:
-                # ne pas échouer sur un fichier inacessible
-                print(f"Warning: couldn't stat file {os.path.join(dirpath, fname)}: {e}", file=sys.stderr)
-    # tqdm wrapper above counts folders not files; create a more informative progress on files if large
-    if show_progress:
-        print(f"Scanned {len(results)} files under {root_path}")
+                st.warning(f"Impossible de lire le fichier {fp}: {e}")
     return results
 
-def export_json(results, out_path):
-    with open(out_path, "w", encoding="utf-8") as f:
-        json.dump(results, f, ensure_ascii=False, indent=2)
-    print(f"JSON exporté -> {out_path}")
+def export_json(results):
+    return json.dumps(results, ensure_ascii=False, indent=2)
 
-def export_excel(results, out_path):
-    if pd is None:
-        raise RuntimeError("pandas non installé. Installer : pip install pandas openpyxl")
+def export_excel(results):
     df = pd.DataFrame(results)
-    df.to_excel(out_path, index=False)
-    print(f"Excel exporté -> {out_path}")
+    return df
 
-def export_csv(results, out_path):
-    if pd is None:
-        raise RuntimeError("pandas non installé. Installer : pip install pandas")
-    df = pd.DataFrame(results)
-    df.to_csv(out_path, index=False)
-    print(f"CSV exporté -> {out_path}")
-
-def export_word(results, out_path, max_rows=2000):
-    if Document is None:
-        raise RuntimeError("python-docx non installé. Installer : pip install python-docx")
+def export_word(results, max_rows=2000):
     doc = Document()
     doc.add_heading('Scan arborescence', level=1)
     doc.add_paragraph(f"Date: {datetime.now().isoformat(sep=' ', timespec='seconds')}")
     doc.add_paragraph(f"Nombre de fichiers: {len(results)}")
 
-    # créer table (limiter le nombre de lignes pour éviter des .docx énormes)
     headers = ["title", "extension", "relative_path", "folder", "size_bytes", "modified"]
     rows = results[:max_rows]
 
@@ -135,76 +88,64 @@ def export_word(results, out_path, max_rows=2000):
 
     if len(results) > max_rows:
         doc.add_paragraph(f"... truncated: only first {max_rows} rows included in this .docx")
-
-    doc.save(out_path)
-    print(f"Word exporté -> {out_path}")
+    
+    return doc
 
 # ---------------------------
-# CLI / Main
+# Streamlit App
 # ---------------------------
-def choose_folder_dialog():
-    # ouvre une boîte de dialogue simple (tkinter) si disponible
-    try:
-        import tkinter as tk
-        from tkinter import filedialog
-    except Exception:
-        return None
+st.title("Scan Arborescence")
 
-    root = tk.Tk()
-    root.withdraw()
-    folder_selected = filedialog.askdirectory(title="Choisir le dossier racine à scanner")
-    root.destroy()
-    return folder_selected if folder_selected else None
+folder_path = st.text_input("Chemin du dossier à scanner", value=os.getcwd())
 
-def main():
-    parser = argparse.ArgumentParser(description="Scanner une arborescence et exporter JSON/Excel/Word.")
-    parser.add_argument("root", nargs="?", help="Chemin du dossier racine (si absent, boîte de dialogue sera ouverte)")
-    parser.add_argument("--out-dir", "-o", help="Dossier de sortie pour les exports (défaut: dossier courant)", default=".")
-    parser.add_argument("--no-word", action="store_true", help="Ne pas générer le .docx")
-    parser.add_argument("--no-excel", action="store_true", help="Ne pas générer l'excel")
-    parser.add_argument("--no-json", action="store_true", help="Ne pas générer json")
-    parser.add_argument("--follow-symlinks", action="store_true", help="Suivre les liens symboliques")
-    args = parser.parse_args()
+follow_symlinks = st.checkbox("Suivre les liens symboliques", value=False)
 
-    root = args.root
-    if not root:
-        root = choose_folder_dialog()
-    if not root:
-        print("Aucun dossier racine fourni. Fin.")
-        sys.exit(1)
-    if not os.path.isdir(root):
-        print(f"Le chemin fourni n'est pas un dossier valide: {root}")
-        sys.exit(1)
+if st.button("Scanner"):
+    if not os.path.isdir(folder_path):
+        st.error(f"Le chemin n'est pas un dossier valide: {folder_path}")
+    else:
+        with st.spinner("Scan en cours..."):
+            results = scan_folder(folder_path, follow_symlinks=follow_symlinks, show_progress=False)
+        st.success(f"Scan terminé ! {len(results)} fichiers trouvés.")
 
-    print(f"Scanning root: {root}")
-    results = scan_folder(root, follow_symlinks=args.follow_symlinks, show_progress=True)
+        # Aperçu des 50 premiers fichiers
+        st.subheader("Aperçu")
+        st.dataframe(results[:50])
 
-    out_dir = os.path.abspath(args.out_dir)
-    os.makedirs(out_dir, exist_ok=True)
-    base_name = f"scan_{Path(root).name}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-    json_path = os.path.join(out_dir, base_name + ".json")
-    excel_path = os.path.join(out_dir, base_name + ".xlsx")
-    csv_path = os.path.join(out_dir, base_name + ".csv")
-    word_path = os.path.join(out_dir, base_name + ".docx")
+        # Export JSON
+        st.subheader("Exporter")
+        json_data = export_json(results)
+        st.download_button(
+            label="Télécharger JSON",
+            data=json_data,
+            file_name=f"scan_{Path(folder_path).name}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json",
+            mime="application/json"
+        )
 
-    if not args.no_json:
-        export_json(results, json_path)
-    if not args.no_excel:
+        # Export Excel
         try:
-            export_excel(results, excel_path)
+            df = export_excel(results)
+            st.download_button(
+                label="Télécharger Excel",
+                data=df.to_excel(index=False, engine='openpyxl'),
+                file_name=f"scan_{Path(folder_path).name}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            )
         except Exception as e:
-            print(f"Excel export failed: {e}. Trying CSV instead.")
-            try:
-                export_csv(results, csv_path)
-            except Exception as e2:
-                print(f"CSV export failed: {e2}")
-    if not args.no_word:
+            st.warning(f"Export Excel impossible: {e}")
+
+        # Export Word
         try:
-            export_word(results, word_path)
+            doc = export_word(results)
+            from io import BytesIO
+            doc_stream = BytesIO()
+            doc.save(doc_stream)
+            doc_stream.seek(0)
+            st.download_button(
+                label="Télécharger Word",
+                data=doc_stream,
+                file_name=f"scan_{Path(folder_path).name}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.docx",
+                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            )
         except Exception as e:
-            print(f"Word export failed: {e}")
-
-    print("Terminé.")
-
-if __name__ == "__main__":
-    main()
+            st.warning(f"Export Word impossible: {e}")
