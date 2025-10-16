@@ -1,5 +1,4 @@
-pandas 
-openpyxl 
-python-docx 
-tqdm
-streamlit
+streamlit>=1.30.0
+pandas>=2.1.0
+openpyxl>=3.1.0        # pour l'export Excel
+python-docx>=0.8.12    # pour l'export Word
